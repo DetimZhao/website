@@ -40,9 +40,53 @@ jobs:
           git commit -m "Update resume PDF"
           git push
 
-      - name: Trigger deploy
+      - name: Trigger deploy and verify
         if: steps.check.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run static.yml --ref main
+          set -euo pipefail
+
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/static.yml/runs?event=workflow_dispatch&per_page=10"
+          latest='[.workflow_runs[].id] | max // 0'
+
+          # Wait for the run we just dispatched, then for its conclusion.
+          wait_for_deploy() {
+            local run_id state
+            for _ in $(seq 1 30); do
+              run_id=$(gh api "$runs" --jq "[.workflow_runs[].id | select(. > $before)] | max // 0") || run_id=0
+              if [ "$run_id" != "0" ]; then break; fi
+              sleep 5
+            done
+            if [ "$run_id" = "0" ]; then
+              echo "::error::No Pages deploy run appeared"
+              return 1
+            fi
+            echo "Watching https://github.com/$GITHUB_REPOSITORY/actions/runs/$run_id"
+            for _ in $(seq 1 120); do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
+                --jq '.status + ":" + (.conclusion // "")') || state="pending:"
+              case "$state" in
+                completed:success) echo "Deploy succeeded"; return 0 ;;
+                completed:*) echo "::warning::Deploy run concluded $state"; return 1 ;;
+              esac
+              sleep 10
+            done
+            echo "::error::Deploy run $run_id did not finish in time"
+            return 1
+          }
+
+          # A fresh run re-uploads the Pages artifact; that fixes the occasional
+          # "No artifacts named github-pages" failure from deploy-pages@v4.
+          for attempt in 1 2; do
+            before=$(gh api "$runs" --jq "$latest") || before=0
+            echo "Dispatching Pages deploy (attempt $attempt)"
+            if ! gh workflow run static.yml --ref main; then
+              echo "::warning::workflow_dispatch failed"
+              continue
+            fi
+            if wait_for_deploy; then exit 0; fi
+            if [ "$attempt" -lt 2 ]; then sleep 10; fi
+          done
+          echo "::error::Pages deploy failed twice; main PDF is not live"
+          exit 1
