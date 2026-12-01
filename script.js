@@ -101,8 +101,8 @@
   ];
 
   var statuses = [
-    "Currently: exploring what's next",
-    "Based in: AZ, USA",
+    "Currently: supporting HPC AIOps at LANL",
+    "Based in: Santa Fe, NM",
     "Say hi: detimzhao@gmail.com"
   ];
 
